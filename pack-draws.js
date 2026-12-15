@@ -26,21 +26,6 @@
     return false;
   }
 
-  function nearSpawnProp(o) {
-    let p = o, isKey = false;
-    while (p) {
-      const n = p.name || "";
-      if (n.indexOf("v50-buoy") === 0 || n.indexOf("v50-rock") === 0) { isKey = true; break; }
-      p = p.parent;
-    }
-    const wc = worldCenter(o);
-    if (isKey) return Math.hypot(wc.x, wc.z - 14) < 65;
-    if (!o.name) {
-      if (Math.hypot(wc.x - 3.5, wc.z - 2.5) < 0.5) return true;
-      if (Math.hypot(wc.x + 6.03, wc.z - 14.55) < 0.5) return true;
-    }
-    return false;
-  }
 
   function frozen(o, moving) {
     let p = o;
@@ -51,7 +36,7 @@
       if (p.userData && (p.userData.v50cloud || p.userData.v50puff || p.userData.packKeep || p.userData.v50cols)) return false;
       p = p.parent;
     }
-    if (nearSpawnProp(o)) return false;
+    if (o.name === "v50-rock") return false;
     return !heroMesh(o);
   }
 
@@ -182,7 +167,7 @@
       if (!o.isMesh || !o.visible || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
       const n = ((o.name || "") + " " + ((o.parent && o.parent.name) || "")).toLowerCase();
       if (/terrain|water|monument|massif|captain|arch|road|salt|pack|hall|interior|rushmore/.test(n)) return;
-      if (nearSpawnProp(o)) return;
+      if (o.name === "v50-rock") return;
       if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
       const tris = o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
       const e = o.matrixWorld.elements;
@@ -220,6 +205,23 @@
   function packNow(CA) {
     const scene = CA.scene;
     scene.updateMatrixWorld(true);
+    scene.traverse((o) => {
+      if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+      const tris = o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
+      if (tris === 3072 && o.userData && o.userData.v50Roof) {
+        const wc = worldCenter(o);
+        if (Math.hypot(wc.x, wc.z) < 1) {
+          Object.defineProperty(o, "visible", { configurable: true, get() { return false; }, set() {} });
+          return;
+        }
+      }
+      if (o.name === "v50-frost") {
+        const wc = worldCenter(o);
+        if (Math.hypot(wc.x, wc.z) > 25) {
+          Object.defineProperty(o, "visible", { configurable: true, get() { return false; }, set() {} });
+        }
+      }
+    });
     trimHome(scene);
     const moving = new Set();
     const veh = CA.VEH || {};
@@ -249,6 +251,7 @@
       const mat = o.material;
       if (mat.isShaderMaterial || mat.isSpriteMaterial || mat.transparent || mat.map) return;
       if (rad >= 4.5) return;
+      if ((srcN === 20 && rad >= 2.4 && mat.color && mat.color.getHexString() === "eeeeee") || (srcN >= 1550 && srcN <= 1650 && rad >= 2.2 && mat.color && mat.color.getHexString() === "ffffff")) return;
       const pnm = ((o.name || "") + " " + ((o.parent && o.parent.name) || "")).toLowerCase();
       if (/water|shore|ocean|beach|sand|terrain|massif|monument|arch|rushmore|captain|road|salt|hall|interior|lifeguard|tower/.test(pnm)) return;
       if (!o.geometry.attributes || !o.geometry.attributes.position) return;
@@ -316,18 +319,20 @@
       CA.renderer.render = function (scene, camera) {
         const cam = camera || CA.camera;
         const high = cam && cam.position.y > 55;
+        const inVeh = /boat|car|plane|sail/i.test(CA.mode || "");
         const list = pack.chunks || [];
         for (let i = 0; i < list.length; i++) {
           const mesh = list[i];
           const c = mesh.userData.packCenter;
           if (!c || !cam) continue;
-          const limit = high ? 1600 : (mesh.userData.packLimit || 680);
+          const baseLimit = mesh.userData.packLimit || 680;
+          const limit = high ? 1600 : (inVeh ? (baseLimit < 200 ? Math.min(baseLimit, 60) : Math.min(baseLimit, 240)) : baseLimit);
           const dx = cam.position.x - c.x;
           const dz = cam.position.z - c.z;
           mesh.visible = dx * dx + dz * dz < limit * limit;
         }
         const bits = pack.farBits || [];
-        const bitLimit = cam && cam.position.y > 55 ? 150 : 110;
+        const bitLimit = high ? 155 : (inVeh ? 50 : 115);
         for (let i = 0; i < bits.length; i++) {
           const mesh = bits[i];
           if (mesh.userData && mesh.userData.fxPart) continue;
@@ -381,7 +386,7 @@
           mesh.userData.v82heroHide = away ? 1 : 0;
         }
         const props = pack.farProps || [];
-        const propLimit = 180 * cull;
+        const propLimit = (inVeh ? 65 : 145) * cull;
         for (let i = 0; i < props.length; i++) {
           const mesh = props[i];
           if (!mesh.parent) continue;
@@ -418,6 +423,8 @@
     const farProps = [];
     scene.traverse((o) => {
       if (!o.isMesh || o.name === "pack-static" || (o.userData && o.userData.packKeep)) return;
+      const locked = Object.getOwnPropertyDescriptor(o, "visible");
+      if (locked && locked.get) return;
       const n = o.name || "";
       if (/water|ocean|terrain|sky|captain|monument|massif|v51-root/.test(n)) return;
       if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
@@ -449,6 +456,7 @@
     pack.done = true;
     pack.meshCount = 0;
     scene.traverse((o) => { if (o.isMesh) pack.meshCount++; });
+    pack.shaved = shaved;
     window.__packDraws = { merged: merged, groups: groups.size, biggest: biggest, shaved: shaved };
   }
 
@@ -545,7 +553,7 @@
     mesh.frustumCulled = true;
     mesh.userData.packKeep = 1;
     if (sphere) mesh.userData.packCenter = { x: sphere.center.x, z: sphere.center.z };
-    mesh.userData.packLimit = tier === "bit" ? 115 : (tier === "mid" ? 185 : 680);
+    mesh.userData.packLimit = tier === "bit" ? 128 : (tier === "mid" ? 185 : 680);
     pack.chunks = pack.chunks || [];
     pack.chunks.push(mesh);
     return mesh;
@@ -560,7 +568,7 @@
   }
   function repack() {
     const n = meshCount();
-    if (pack.done && n === pack.meshCount) return;
+    if (pack.done && n === pack.meshCount && !pack.shaved) return;
     pack.done = false;
     pack();
   }
