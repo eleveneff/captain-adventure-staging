@@ -26,30 +26,63 @@
     return false;
   }
 
+  function nearSpawnProp(o) {
+    let p = o, isKey = false;
+    while (p) {
+      const n = p.name || "";
+      if (n.indexOf("v50-buoy") === 0 || n.indexOf("v50-rock") === 0) { isKey = true; break; }
+      p = p.parent;
+    }
+    const wc = worldCenter(o);
+    if (isKey) return Math.hypot(wc.x, wc.z - 14) < 65;
+    if (!o.name) {
+      if (Math.hypot(wc.x - 3.5, wc.z - 2.5) < 0.5) return true;
+      if (Math.hypot(wc.x + 6.03, wc.z - 14.55) < 0.5) return true;
+    }
+    return false;
+  }
+
   function frozen(o, moving) {
     let p = o;
     while (p) {
       if (moving.has(p)) return false;
       const name = p.name || "";
-      if (name === "v50-cloud" || name === "v50-smoke" || name === "pack-static") return false;
-      if (p.userData && (p.userData.v50cloud || p.userData.v50puff || p.userData.packKeep)) return false;
+      if (name === "v50-cloud" || name === "v50-smoke" || name === "pack-static" || name.indexOf("isle-dyn") === 0) return false;
+      if (p.userData && (p.userData.v50cloud || p.userData.v50puff || p.userData.packKeep || p.userData.v50cols)) return false;
       p = p.parent;
     }
+    if (nearSpawnProp(o)) return false;
     return !heroMesh(o);
   }
 
-  function keyOf(mesh) {
+  function worldCenter(mesh) {
+    if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+    const c = mesh.geometry.boundingSphere ? mesh.geometry.boundingSphere.center : { x: 0, y: 0, z: 0 };
+    const e = mesh.matrixWorld.elements;
+    return {
+      x: e[0] * c.x + e[4] * c.y + e[8] * c.z + e[12],
+      z: e[2] * c.x + e[6] * c.y + e[10] * c.z + e[14]
+    };
+  }
+
+  function keyOf(mesh, tier) {
     const mat = mesh.material;
     const map = mat.map && mat.map.uuid || "";
-    const kind = mat.type === "MeshPhongMaterial" ? "phong" : "lambert";
+    const kind = mat.type === "MeshPhongMaterial" ? "phong" : (mat.type === "MeshBasicMaterial" ? "basic" : "lambert");
     if (!map && !mat.transparent) {
-      const e = mesh.matrixWorld.elements;
-      const cx = Math.round(e[12] / 260);
-      const cz = Math.round(e[14] / 260);
-      return "solid|" + kind + "|" + cx + "|" + cz;
+      const wc = worldCenter(mesh);
+      const cell = tier === "bit" ? 45 : (tier === "mid" ? 45 : 260);
+      const cx = Math.round(wc.x / cell);
+      const cz = Math.round(wc.z / cell);
+      return "solid|" + tier + "|" + kind + "|" + cx + "|" + cz;
     }
     const color = mat.color && mat.color.getHexString ? mat.color.getHexString() : "";
-    return [kind, color, map, mat.transparent ? 1 : 0, mat.depthWrite ? 1 : 0].join("|");
+    if (tier !== "far") {
+      const wc = worldCenter(mesh);
+      const cell = tier === "bit" ? 35 : 40;
+      return [tier, kind, Math.round(wc.x / cell), Math.round(wc.z / cell), color, map, mat.transparent ? 1 : 0, mat.depthWrite ? 1 : 0].join("|");
+    }
+    return [tier, kind, color, map, mat.transparent ? 1 : 0, mat.depthWrite ? 1 : 0].join("|");
   }
 
   function collectHome(scene, turtle) {
@@ -149,35 +182,44 @@
       if (!o.isMesh || !o.visible || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
       const n = ((o.name || "") + " " + ((o.parent && o.parent.name) || "")).toLowerCase();
       if (/terrain|water|monument|massif|captain|arch|road|salt|pack|hall|interior|rushmore/.test(n)) return;
+      if (nearSpawnProp(o)) return;
       if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
       const tris = o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
       const e = o.matrixWorld.elements;
       if (Math.hypot(e[12] - cx, e[14] - cz) > 110) return;
       const rad = (o.geometry.boundingSphere ? o.geometry.boundingSphere.radius : 1) * Math.max(o.scale.x || 1, o.scale.y || 1, o.scale.z || 1);
       if (rad > 40) return;
+      if (tris === 3072 && o.userData && o.userData.v50Roof && o.userData.v82far) {
+        const wc = worldCenter(o);
+        if (Math.hypot(wc.x, wc.z) < 1) { o.visible = false; return; }
+      }
+      if (rad >= 20 && tris >= 19000) { o.visible = false; return; }
+      if (rad >= 4.5) return;
       list.push({ o: o, tris: tris, rad: rad });
     });
     list.sort((a, b) => b.rad - a.rad);
     let used = 0;
     list.forEach((item) => {
-      if (item.rad >= 30 || used + item.tris <= cap) used += item.tris;
-      else item.o.visible = false;
+      if (used + item.tris <= cap) used += item.tris;
+      else {
+        item.o.visible = false;
+        item.o.userData.v83trimmed = 1;
+      }
     });
   }
   function trimHome(scene) {
     scene.updateMatrixWorld(true);
-    trimAround(scene, 0, 0, 40000);
+    trimAround(scene, 0, 0, 43500);
     const terrain = scene.getObjectByName("v51-terrain");
     if (terrain && terrain.geometry) {
       if (!terrain.geometry.boundingSphere) terrain.geometry.computeBoundingSphere();
       const c = terrain.geometry.boundingSphere.center;
-      trimAround(scene, c.x, c.z, 40000);
+      trimAround(scene, c.x, c.z, 43500);
     }
   }
   function packNow(CA) {
     const scene = CA.scene;
     scene.updateMatrixWorld(true);
-    void coarsenMesh;
     trimHome(scene);
     const moving = new Set();
     const veh = CA.VEH || {};
@@ -187,12 +229,16 @@
     if (CA.captain) moving.add(CA.captain);
     const groups = new Map();
     scene.traverse((o) => {
-      if (!o.isMesh || o.isInstancedMesh || !o.visible || !o.geometry || !o.material) return;
+      if (!o.isMesh || o.isInstancedMesh || !o.geometry || !o.material) return;
+      if (o.userData && o.userData.v83packed) return;
+      const trimmed = !!(o.userData && o.userData.v83trimmed);
+      if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+      const e0 = o.matrixWorld.elements;
+      const sc0 = Math.max(Math.hypot(e0[0], e0[1], e0[2]), Math.hypot(e0[4], e0[5], e0[6]), Math.hypot(e0[8], e0[9], e0[10]), 0.001);
+      const rad = (o.geometry.boundingSphere ? o.geometry.boundingSphere.radius : 1) * sc0;
+      if (!o.visible && !(trimmed && rad < 4.5)) return;
       const srcN = o.geometry.index ? o.geometry.index.count / 3 : (o.geometry.attributes.position ? o.geometry.attributes.position.count / 3 : 0);
-      if (srcN > 1600) {
-        if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
-        const sc = Math.max(o.scale.x || 1, o.scale.y || 1, o.scale.z || 1);
-        const rad = (o.geometry.boundingSphere ? o.geometry.boundingSphere.radius : 1) * sc;
+      if (srcN > 2400) {
         const nm = (o.name || "") + " " + ((o.parent && o.parent.name) || "");
         if (rad < 8 && !/terrain|water|monument|massif|captain|arch|road|salt/.test(nm)) {
           o.visible = false;
@@ -201,19 +247,24 @@
       }
       if (Array.isArray(o.material)) return;
       const mat = o.material;
-      if (mat.isShaderMaterial || mat.isSpriteMaterial || mat.transparent) return;
-      if (mat.normalMap && mat.color && mat.color.getHexString && mat.color.getHexString() === "1a6fbf") return;
+      if (mat.isShaderMaterial || mat.isSpriteMaterial || mat.transparent || mat.map) return;
+      if (rad >= 4.5) return;
+      const pnm = ((o.name || "") + " " + ((o.parent && o.parent.name) || "")).toLowerCase();
+      if (/water|shore|ocean|beach|sand|terrain|massif|monument|arch|rushmore|captain|road|salt|hall|interior|lifeguard|tower/.test(pnm)) return;
       if (!o.geometry.attributes || !o.geometry.attributes.position) return;
       if (o.geometry.morphAttributes && o.geometry.morphAttributes.position) return;
       if (!frozen(o, moving)) return;
-      const list = groups.get(keyOf(o)) || [];
+      void coarsenMesh;
+      const tier = !trimmed ? "far" : (rad < 4.5 ? "bit" : "mid");
+      const k = keyOf(o, tier);
+      const list = groups.get(k) || [];
       list.push(o);
-      groups.set(keyOf(o), list);
+      groups.set(k, list);
     });
     let merged = 0;
     let biggest = 0;
     let logged = false;
-    groups.forEach((list) => {
+    groups.forEach((list, k) => {
       if (list.length > biggest) biggest = list.length;
       if (!logged && list.length > 8) {
         logged = true;
@@ -225,13 +276,18 @@
         window.__v82heavy = ranked;
         console.log("v82 heavy " + ranked.map((r) => r.name + " " + Math.round(r.tris)).join(" | "));
       }
-      if (list.length < 2) return;
-      const built = build(list);
+      if (list.length < 2) {
+        list.forEach((m) => { if (m.userData && m.userData.v83trimmed) m.visible = true; });
+        return;
+      }
+      const tier = k.indexOf("bit|") !== -1 ? "bit" : (k.indexOf("mid|") !== -1 ? "mid" : "far");
+      const built = build(list, tier);
       if (!built) return;
       scene.add(built);
       list.forEach((mesh) => {
         mesh.castShadow = false;
         mesh.receiveShadow = false;
+        mesh.userData.v83packed = 1;
         Object.defineProperty(mesh, "visible", { configurable: true, get() { return false; }, set() {} });
       });
       merged += list.length;
@@ -259,12 +315,13 @@
       const prev = CA.renderer.render.bind(CA.renderer);
       CA.renderer.render = function (scene, camera) {
         const cam = camera || CA.camera;
-        const limit = cam && cam.position.y > 55 ? 1600 : 680;
+        const high = cam && cam.position.y > 55;
         const list = pack.chunks || [];
         for (let i = 0; i < list.length; i++) {
           const mesh = list[i];
           const c = mesh.userData.packCenter;
           if (!c || !cam) continue;
+          const limit = high ? 1600 : (mesh.userData.packLimit || 680);
           const dx = cam.position.x - c.x;
           const dz = cam.position.z - c.z;
           mesh.visible = dx * dx + dz * dz < limit * limit;
@@ -395,7 +452,7 @@
     window.__packDraws = { merged: merged, groups: groups.size, biggest: biggest, shaved: shaved };
   }
 
-  function build(list) {
+  function build(list, tier) {
     const first = list[0];
     const Attr = first.geometry.attributes.position.constructor;
     const positions = [];
@@ -441,9 +498,11 @@
         normals.push(tx / len, ty / len, tz / len);
         if (needsUv) uvs.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
         if (needsColor) {
-          if (col) colors.push(col.getX(i), col.getY(i), col.getZ(i));
-          else if (mesh.material.color) colors.push(mesh.material.color.r, mesh.material.color.g, mesh.material.color.b);
-          else colors.push(1, 1, 1);
+          const mr = mesh.material.color ? mesh.material.color.r : 1;
+          const mg = mesh.material.color ? mesh.material.color.g : 1;
+          const mb = mesh.material.color ? mesh.material.color.b : 1;
+          if (col) colors.push(col.getX(i) * mr, col.getY(i) * mg, col.getZ(i) * mb);
+          else colors.push(mr, mg, mb);
         }
       }
       if (idx) {
@@ -486,6 +545,7 @@
     mesh.frustumCulled = true;
     mesh.userData.packKeep = 1;
     if (sphere) mesh.userData.packCenter = { x: sphere.center.x, z: sphere.center.z };
+    mesh.userData.packLimit = tier === "bit" ? 115 : (tier === "mid" ? 185 : 680);
     pack.chunks = pack.chunks || [];
     pack.chunks.push(mesh);
     return mesh;
